@@ -476,3 +476,26 @@ pre code.hljs {
 .mud-markdown-body .mud-expand-panel-content {
 	padding: 0 12px 16px 12px !important;
 }
+
+.mud-math-boxed {
+	border: .06em solid currentColor;
+	padding: .1em .25em;
+}
+
+.mud-math-cancel {
+	text-decoration: line-through;
+}
+
+.mud-math-not {
+	position: relative;
+}
+
+.mud-math-not::after {
+	content: "";
+	position: absolute;
+	left: 10%;
+	right: 10%;
+	top: 50%;
+	border-top: .06em solid currentColor;
+	transform: rotate(-60deg);
+}
