@@ -26,16 +26,25 @@ internal sealed class MudMathJax : ComponentBase
 		Root,
 		Left,
 		Text,
+		NoOp,
+		PMod,
+		Overset,
+		Underset,
+		Class,
+		Color,
+		TextColor,
 	}
 
 	private readonly record struct Command(CommandType Type, string Value = "");
 
 	private const string Right = "\\right";
+	private const string Limits = "limits";
+	private const string NoLimits = "nolimits";
 
 	/// <summary>
 	/// Binary operators and relations which have spaces around them
 	/// </summary>
-	private const string SpacedOperators = "=<>+−±∓×÷⋅∗⋆∘∙∩∪∖∧∨⊕⊗≤≥≠≪≫≈∼≃≅≡∝∈∉∋⊂⊃⊆⊇⊥∥∣→←↔⇒⇐⇔⟹⟺↦:";
+	private const string SpacedOperators = "=<>+−±∓×÷⋅∗⋆∘∙∩∪∖∧∨⊕⊗≤≥≠≪≫≈∼≃≅≡∝∈∉∋⊂⊃⊆⊇⊊⊋⊥∥∣→←↔⇒⇐⇔⟹⟺↦:∴∵⩽⩾≰≱†‡⊙⊖⊘⟶⟵⟸⟷↪↗↘";
 
 	private static readonly FrozenDictionary<string, Command> Commands = CreateCommands();
 
@@ -120,6 +129,11 @@ internal sealed class MudMathJax : ComponentBase
 			{
 				for (; _i < _end && _text[_i] == '\''; _i++)
 					primes++;
+			}
+			else if (c == '\\' && TryReadLimits(out var limits))
+			{
+				// \limits and \nolimits between the base and its scripts
+				hasLimits = limits;
 			}
 			else
 			{
@@ -363,6 +377,54 @@ internal sealed class MudMathJax : ComponentBase
 			case CommandType.Text:
 				RenderText(builder, ref elementIndex, "mud-math-text", ReadGroupText().ToString());
 				break;
+			case CommandType.NoOp:
+				break;
+			case CommandType.PMod:
+				OpenSpan(builder, ref elementIndex, "mud-math-fenced");
+				RenderText(builder, ref elementIndex, "mud-math-fence", "(");
+				RenderText(builder, ref elementIndex, "mud-math-fn", "mod");
+				RenderSpace(builder, ref elementIndex, "margin-left:0.25em");
+				RenderArgument(builder, ref elementIndex, "mud-math-row");
+				RenderText(builder, ref elementIndex, "mud-math-fence", ")");
+				builder.CloseElement();
+				break;
+			case CommandType.Overset:
+				OpenSpan(builder, ref elementIndex, "mud-math-limits");
+				RenderArgument(builder, ref elementIndex, "mud-math-over");
+				RenderArgument(builder, ref elementIndex, "mud-math-row");
+				builder.CloseElement();
+				break;
+			case CommandType.Underset:
+			{
+				OpenSpan(builder, ref elementIndex, "mud-math-limits");
+				var underStart = _i;
+				SkipArgument();
+				RenderArgument(builder, ref elementIndex, "mud-math-row");
+				var end = _i;
+				_i = underStart;
+				RenderArgument(builder, ref elementIndex, "mud-math-under");
+				_i = end;
+				builder.CloseElement();
+				break;
+			}
+			case CommandType.Class:
+				RenderArgument(builder, ref elementIndex, command.Value);
+				break;
+			case CommandType.Color:
+				// the color of the following content is not supported, only the argument is consumed
+				ReadGroupText();
+				break;
+			case CommandType.TextColor:
+			{
+				var color = ReadGroupText();
+				OpenSpan(builder, ref elementIndex, "mud-math-row");
+				if (IsSafeColor(color))
+					builder.AddAttribute(elementIndex++, AttributeNames.Style, "color:" + color.ToString());
+
+				RenderArgument(builder, ref elementIndex, "mud-math-row");
+				builder.CloseElement();
+				break;
+			}
 		}
 
 		return false;
@@ -546,13 +608,17 @@ internal sealed class MudMathJax : ComponentBase
 			case CommandType.Overbrace or CommandType.Underbrace:
 				SkipArgument();
 				return true;
-			case CommandType.Accent or CommandType.Overline or CommandType.Underline:
+			case CommandType.Accent or CommandType.Overline or CommandType.Underline or CommandType.PMod or CommandType.Class:
 				SkipArgument();
 				break;
-			case CommandType.Font or CommandType.Text:
+			case CommandType.Font or CommandType.Text or CommandType.Color:
 				ReadGroupText();
 				break;
-			case CommandType.Fraction or CommandType.Binomial:
+			case CommandType.TextColor:
+				ReadGroupText();
+				SkipArgument();
+				break;
+			case CommandType.Fraction or CommandType.Binomial or CommandType.Overset or CommandType.Underset:
 				SkipArgument();
 				SkipArgument();
 				break;
@@ -681,6 +747,40 @@ internal sealed class MudMathJax : ComponentBase
 		return c == '.' ? null : c.ToString();
 	}
 
+	/// <returns><see langword="true"/> if <c>\limits</c> or <c>\nolimits</c> was read, otherwise the position is not changed</returns>
+	private bool TryReadLimits(out bool limits)
+	{
+		var start = _i;
+		var name = ReadCommandName();
+		limits = name.SequenceEqual(Limits);
+		if (limits || name.SequenceEqual(NoLimits))
+			return true;
+
+		_i = start;
+		return false;
+	}
+
+	/// <summary>
+	/// Only a color name or a hex color is allowed, because the value is written to the style attribute
+	/// </summary>
+	private static bool IsSafeColor(ReadOnlySpan<char> color)
+	{
+		if (color.IsEmpty)
+			return false;
+
+		var start = color[0] == '#' ? 1 : 0;
+		if (start == color.Length)
+			return false;
+
+		foreach (var c in color[start..])
+		{
+			if (!char.IsAsciiLetterOrDigit(c))
+				return false;
+		}
+
+		return true;
+	}
+
 	private bool IsAt(string value) =>
 		_end - _i >= value.Length && _text.AsSpan(_i, value.Length).SequenceEqual(value);
 
@@ -718,7 +818,8 @@ internal sealed class MudMathJax : ComponentBase
 		Add(CommandType.UprightIdentifier,
 			("Gamma", "Γ"), ("Delta", "Δ"), ("Theta", "Θ"), ("Lambda", "Λ"), ("Xi", "Ξ"), ("Pi", "Π"), ("Sigma", "Σ"), ("Upsilon", "Υ"),
 			("Phi", "Φ"), ("Psi", "Ψ"), ("Omega", "Ω"), ("infty", "∞"), ("emptyset", "∅"), ("nabla", "∇"), ("aleph", "ℵ"), ("Re", "ℜ"),
-			("Im", "ℑ"), ("forall", "∀"), ("exists", "∃"), ("neg", "¬"));
+			("Im", "ℑ"), ("forall", "∀"), ("exists", "∃"), ("neg", "¬"), ("varnothing", "∅"), ("nexists", "∄"),
+			("complement", "∁"), ("angle", "∠"), ("triangle", "△"));
 
 		Add(CommandType.Operator,
 			("pm", "±"), ("mp", "∓"), ("times", "×"), ("div", "÷"), ("cdot", "⋅"), ("ast", "∗"), ("star", "⋆"), ("circ", "∘"),
@@ -731,13 +832,19 @@ internal sealed class MudMathJax : ComponentBase
 			("mapsto", "↦"), ("uparrow", "↑"), ("downarrow", "↓"), ("ldots", "…"), ("dots", "…"), ("cdots", "⋯"), ("vdots", "⋮"),
 			("ddots", "⋱"), ("prime", "′"), ("colon", ":"), ("langle", "⟨"), ("rangle", "⟩"), ("lfloor", "⌊"), ("rfloor", "⌋"),
 			("lceil", "⌈"), ("rceil", "⌉"), ("vert", "|"), ("Vert", "‖"), ("|", "‖"), ("{", "{"), ("}", "}"), ("lbrace", "{"),
-			("rbrace", "}"), ("backslash", "\\"), ("%", "%"), ("$", "$"), ("&", "&"), ("#", "#"), ("_", "_"));
+			("rbrace", "}"), ("backslash", "\\"), ("%", "%"), ("$", "$"), ("&", "&"), ("#", "#"), ("_", "_"), ("lvert", "|"),
+			("rvert", "|"), ("lVert", "‖"), ("rVert", "‖"), ("lt", "<"), ("gt", ">"), ("leqslant", "⩽"), ("geqslant", "⩾"), ("nleq", "≰"),
+			("ngeq", "≱"), ("subsetneq", "⊊"), ("supsetneq", "⊋"), ("therefore", "∴"), ("because", "∵"), ("dagger", "†"), ("ddagger", "‡"),
+			("odot", "⊙"), ("ominus", "⊖"), ("oslash", "⊘"), ("dotsb", "⋯"), ("dotsc", "…"), ("cdotp", "·"), ("longrightarrow", "⟶"),
+			("longleftarrow", "⟵"), ("Longrightarrow", "⟹"), ("Longleftarrow", "⟸"), ("longleftrightarrow", "⟷"),
+			("Longleftrightarrow", "⟺"), ("hookrightarrow", "↪"), ("updownarrow", "↕"), ("nearrow", "↗"), ("searrow", "↘"));
 
 		Add(CommandType.LargeOperator,
 			("sum", "∑"), ("prod", "∏"), ("coprod", "∐"), ("bigcup", "⋃"), ("bigcap", "⋂"), ("bigoplus", "⨁"), ("bigotimes", "⨂"));
 
 		Add(CommandType.NamedOperator,
-			("lim", "lim"), ("max", "max"), ("min", "min"), ("sup", "sup"), ("inf", "inf"), ("det", "det"), ("gcd", "gcd"));
+			("lim", "lim"), ("max", "max"), ("min", "min"), ("sup", "sup"), ("inf", "inf"), ("det", "det"), ("gcd", "gcd"), ("liminf", "lim inf"),
+			("limsup", "lim sup"));
 
 		Add(CommandType.Integral, ("int", "∫"), ("iint", "∬"), ("iiint", "∭"), ("oint", "∮"));
 
@@ -745,7 +852,7 @@ internal sealed class MudMathJax : ComponentBase
 			("sin", "sin"), ("cos", "cos"), ("tan", "tan"), ("cot", "cot"), ("sec", "sec"), ("csc", "csc"), ("arcsin", "arcsin"),
 			("arccos", "arccos"), ("arctan", "arctan"), ("sinh", "sinh"), ("cosh", "cosh"), ("tanh", "tanh"), ("coth", "coth"),
 			("log", "log"), ("ln", "ln"), ("lg", "lg"), ("exp", "exp"), ("arg", "arg"), ("deg", "deg"), ("dim", "dim"), ("hom", "hom"),
-			("ker", "ker"), ("Pr", "Pr"));
+			("ker", "ker"), ("Pr", "Pr"), ("bmod", "mod"), ("mod", "mod"));
 
 		Add(CommandType.Space,
 			(",", "margin-left:0.167em"), (":", "margin-left:0.222em"), (">", "margin-left:0.222em"), (";", "margin-left:0.278em"),
@@ -769,6 +876,19 @@ internal sealed class MudMathJax : ComponentBase
 		Add(CommandType.Root, ("sqrt", ""));
 		Add(CommandType.Left, ("left", ""));
 		Add(CommandType.Text, ("text", ""), ("textrm", ""), ("mbox", ""), ("textbf", ""), ("textit", ""));
+
+		Add(CommandType.PMod, ("pmod", ""));
+		Add(CommandType.Overset, ("overset", ""), ("stackrel", ""));
+		Add(CommandType.Underset, ("underset", ""));
+		Add(CommandType.Class, ("not", "mud-math-not"), ("boxed", "mud-math-boxed"), ("cancel", "mud-math-cancel"));
+		Add(CommandType.Color, ("color", ""));
+		Add(CommandType.TextColor, ("textcolor", ""));
+
+		// sizes and styles which do not change the inline layout
+		Add(CommandType.NoOp,
+			("displaystyle", ""), ("textstyle", ""), (Limits, ""), (NoLimits, ""), ("big", ""), ("Big", ""), ("bigg", ""), ("Bigg", ""),
+			("bigl", ""), ("Bigl", ""), ("biggl", ""), ("Biggl", ""), ("bigr", ""), ("Bigr", ""), ("biggr", ""), ("Biggr", ""),
+			("bigm", ""), ("Bigm", ""), ("biggm", ""), ("Biggm", ""));
 
 		return commands.ToFrozenDictionary(StringComparer.Ordinal);
 	}
